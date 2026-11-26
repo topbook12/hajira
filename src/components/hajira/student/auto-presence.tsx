@@ -7,9 +7,9 @@ import { AlertTriangle, CheckCircle2, Loader2, MapPin, Radar, ScanLine } from 'l
 import { Button } from '@/components/ui/button'
 import {
   api,
+  getBestPosition,
   getDeviceId,
   getSocket,
-  getPosition,
   type ActiveSessionInfo,
   type HajiraUser,
 } from '@/lib/hajira-client'
@@ -49,6 +49,9 @@ export default function AutoPresenceBeacon({
   const [state, setState] = React.useState<BeaconState>({ kind: 'locating' })
   const busy = React.useRef(false)
   const announced = React.useRef(false)
+  /** accuracy of the fix we last beaconed with — drives the weak-GPS hint */
+  const lastAcc = React.useRef<number | undefined>(undefined)
+  const [lastAccShown, setLastAccShown] = React.useState<number | undefined>(undefined)
 
   const beacon = React.useCallback(async () => {
     if (busy.current) return
@@ -58,14 +61,18 @@ export default function AutoPresenceBeacon({
     if (Date.now() >= new Date(session.endsAt).getTime() - 500) return
     busy.current = true
     try {
-      const pos = await getPosition()
+      // Best-fix hunt, tuned for the 15s beacon cadence: usually a real GPS
+      // lock lands in 1-3s; a weak indoor fix still reports its accuracy so
+      // the fence and the UI can explain themselves.
+      const pos = await getBestPosition({ windowMs: 6000, accTarget: 60, timeoutMs: 4500, maxAttempts: 2 })
+      lastAcc.current = pos?.acc
       const res = await api<{
         checkIn?: { status: string; distanceM: number | null; gpsOk: boolean; flags?: string[] }
         message?: string
         error?: string
       }>(`/api/sessions/${session.id}/beacon`, {
         method: 'POST',
-        body: { lat: pos?.lat, lng: pos?.lng, deviceId: getDeviceId() },
+        body: { lat: pos?.lat, lng: pos?.lng, acc: pos?.acc, deviceId: getDeviceId() },
       })
 
       if (res.checkIn?.status === 'PRESENT') {
@@ -96,6 +103,7 @@ export default function AutoPresenceBeacon({
       } else if (res.checkIn?.status === 'FLAGGED' || res.checkIn?.status === 'ABSENT') {
         const hasFix = res.checkIn.distanceM != null
         setState(hasFix ? { kind: 'outside', distanceM: res.checkIn.distanceM } : { kind: 'nogps' })
+        setLastAccShown(lastAcc.current)
         if (!announced.current) {
           announced.current = true
           onRecorded?.()
@@ -157,11 +165,20 @@ export default function AutoPresenceBeacon({
       ) : state.kind === 'outside' ? (
         <div className="flex items-start gap-2 rounded-lg bg-gold/15 px-3 py-2.5">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
-          <p className="text-sm font-medium text-amber-700">
-            You are outside the classroom range
-            {state.distanceM != null ? ` (~${Math.round(state.distanceM)} m away)` : ''} — marked for
-            your teacher to review.
-          </p>
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-amber-700">
+              You are outside the classroom range
+              {state.distanceM != null ? ` (~${Math.round(state.distanceM)} m away)` : ''} — marked for
+              your teacher to review.
+            </p>
+            {(lastAccShown ?? 0) > 150 && state.distanceM != null ? (
+              <p className="mt-1 text-xs text-amber-700">
+                Your phone reports an uncertain location (±{Math.round(lastAccShown ?? 0)} m). If you are
+                actually in the room, step near a window or outside for a better signal — the next beacon
+                will correct it.
+              </p>
+            ) : null}
+          </div>
         </div>
       ) : state.kind === 'nogps' ? (
         <div className="flex items-start gap-2 rounded-lg bg-gold/15 px-3 py-2.5">

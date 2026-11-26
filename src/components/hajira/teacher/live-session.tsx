@@ -115,14 +115,26 @@ export default function TeacherLiveSession({
   }, [sessionId, load])
 
   /* polling fallback — guarantees the count stays true even if the realtime
-     relay blips; payload is a tiny JSON summary, so 5s is negligible */
+     relay blips; payload is a tiny JSON summary, so 5s is negligible.
+     A pocketed phone polls nothing — requests only run while the teacher is
+     actually looking at this screen. */
   React.useEffect(() => {
     if (ended) return
     const iv = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       load()
     }, 5000)
     return () => clearInterval(iv)
   }, [ended, load])
+
+  /* fresh the moment the teacher comes back to this screen */
+  React.useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [load])
 
   /* rotating QR / PIN poll — every 5s while live. LOCATION-ONLY sessions
      (requireCode=false) show no code at all, so there is nothing to poll. */
@@ -133,6 +145,7 @@ export default function TeacherLiveSession({
     }
     let alive = true
     const pull = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       try {
         const q = await api<QrInfo>(`/api/sessions/${sessionId}/qr`)
         if (alive) setQr(q)

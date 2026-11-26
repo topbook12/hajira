@@ -66,6 +66,43 @@ export function haversineM(lat1: number, lng1: number, lat2: number, lng2: numbe
   return 2 * R * Math.asin(Math.sqrt(a))
 }
 
+/* ---------- GPS fence with accuracy tolerance ---------- */
+
+/**
+ * Phone GPS is never exact — indoors the browser often reports ±100 m or
+ * worse, which used to flag students sitting right next to the teacher
+ * ("my device is beside me but it says I am far away"). The fence therefore
+ * judges the BEST plausible position: measured distance minus the reported
+ * GPS accuracy. The subtraction is capped so nobody can claim their way in
+ * from a genuinely far location — and when the tolerance did the crossing,
+ * an honest note is recorded for the teacher to review.
+ */
+export const GPS_ACCURACY_TOLERANCE_M = 150
+
+export function fenceVerdict(
+  fenceLat: number,
+  fenceLng: number,
+  radiusM: number,
+  lat: number,
+  lng: number,
+  accM?: number | null
+) {
+  const distM = Math.round(haversineM(fenceLat, fenceLng, lat, lng) * 10) / 10
+  const acc = accM != null && Number.isFinite(accM) ? Math.max(0, accM) : 0
+  const tol = Math.min(acc, GPS_ACCURACY_TOLERANCE_M)
+  const effM = Math.max(0, distM - tol)
+  const ok = effM <= radiusM
+  const accUsed = ok && distM > radiusM
+  return { distM, effM, ok, accUsed }
+}
+
+/** Honest flag line for the roster/Excel: distance + accuracy context. */
+export function fenceFlagText(distM: number, accM?: number | null) {
+  const base = `Outside classroom range (~${Math.round(distM)} m)`
+  const acc = accM != null && Number.isFinite(accM) ? Math.max(0, accM) : 0
+  return acc > 0 ? `${base}, GPS accuracy ±${Math.round(acc)} m` : base
+}
+
 /* ---------- rotating QR / PIN (TOTP-style slots) ---------- */
 
 export function slotOf(now = Date.now()) {

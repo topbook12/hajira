@@ -53,7 +53,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { api, downloadBlob, getSocket, getPosition, type TeacherClassDetailData } from '@/lib/hajira-client'
+import { api, downloadBlob, getBestPosition, getSocket, type TeacherClassDetailData } from '@/lib/hajira-client'
 import TimetableEditor from '@/components/hajira/teacher/timetable-editor'
 import {
   fmtDateTime,
@@ -114,7 +114,10 @@ export default function TeacherClassDetail({
   const startSession = async () => {
     setStarting(true)
     try {
-      const pos = await getPosition()
+      // The teacher's fix becomes the geofence centre — a bad first fix used
+      // to centre the fence kilometres away and flag every honest student.
+      // Hunt for the most accurate fix before locking it in.
+      const pos = await getBestPosition({ windowMs: 8000, accTarget: 40, timeoutMs: 6000 })
       const res = await api<{
         session: { id: string; classId: string }
         warning?: string
@@ -133,7 +136,14 @@ export default function TeacherClassDetail({
       })
       if (res.warning) ok('Warning', res.warning)
       getSocket().emit('session:started', { classId, session: res.session })
-      ok('Session is live!', 'Students can now check in')
+      if (requireGps && (pos?.acc ?? 0) > 150) {
+        ok(
+          'Session is live!',
+          `Note: your GPS was weak (±${Math.round(pos?.acc ?? 0)} m) when centering the room. If students are flagged unfairly, widen the radius next session.`
+        )
+      } else {
+        ok('Session is live!', 'Students can now check in')
+      }
       onLive(res.session.id)
     } catch (e) {
       err('Could not start the session', e instanceof Error ? e.message : undefined)

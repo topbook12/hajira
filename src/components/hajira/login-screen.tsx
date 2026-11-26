@@ -33,6 +33,9 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
   const { ok, err } = useHajiraToasts()
   const installAvailable = useInstallAvailable()
   const [role, setRole] = React.useState<Role>('TEACHER')
+  /** "Sign in" (existing account) vs "New account" (sign up) — explicit, so
+      nobody wonders whether their login silently created a duplicate. */
+  const [mode, setMode] = React.useState<'signin' | 'signup'>('signin')
   const [name, setName] = React.useState('')
   const [phone, setPhone] = React.useState('')
   const [password, setPassword] = React.useState('')
@@ -40,6 +43,16 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
   const [teacherExists, setTeacherExists] = React.useState<boolean | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [bioLoading, setBioLoading] = React.useState(false)
+
+  // First-ever visit defaults to creating an account; every later visit
+  // defaults to signing in. Both are always one tap apart.
+  React.useEffect(() => {
+    try {
+      if (!window.localStorage.getItem('hajira_seen')) setMode('signup')
+    } catch {
+      /* private mode — keep Sign in default */
+    }
+  }, [])
   // Show "Sign in with fingerprint" only where it can actually work: a real
   // (non-embedded) page, WebAuthn available AND a fingerprint/face/PIN sensor
   // present. The old API-existence check kept the button visible on sensor-less
@@ -91,9 +104,10 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
     e.preventDefault()
     const cleanName = name.trim()
     const cleanPhone = phone.replace(/\D/g, '')
-    // NOTE: name is NOT required here — returning users sign in with just
-    // phone + password; the server asks for a name only when creating a new
-    // account (its error message guides the user to fill it in).
+    if (mode === 'signup' && cleanName.length < 2) {
+      err('Enter your full name', 'It appears on the attendance sheet your teacher sees')
+      return
+    }
     if (password.length < 4) {
       err('Enter a password', 'At least 4 characters')
       return
@@ -111,31 +125,51 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
           phone: cleanPhone,
           password,
           role,
-          teacherKey: role === 'TEACHER' ? teacherKey.trim() : undefined,
+          mode,
+          teacherKey: role === 'TEACHER' && mode === 'signup' ? teacherKey.trim() : undefined,
         },
       })
+      try {
+        window.localStorage.setItem('hajira_seen', '1')
+      } catch {
+        /* ignore */
+      }
       persistUser(res.user)
       ok(
-        `Welcome, ${res.user.name}!`,
+        mode === 'signup' ? `Account created — welcome, ${res.user.name}!` : `Welcome, ${res.user.name}!`,
         res.user.role === 'TEACHER' ? 'Signed in as teacher' : 'Signed in as student'
       )
       onLogin(res.user)
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Something went wrong'
+      // Sign in on a number with no account yet — flip to New account for them
+      if (message.includes('No account for this number')) {
+        setMode('signup')
+        err('No account yet', 'Tap "New account" — name, phone and a password create it instantly.')
+        return
+      }
+      // Tried to create an account that already exists — flip to Sign in
+      if (message.includes('already has an account')) {
+        setMode('signin')
+        err('You already have an account', 'Switched to Sign in — your phone and password will do.')
+        return
+      }
       // The number exists under the OTHER role — flip the tab for the user
       // instead of making them hunt for it.
       if (message.includes('TEACHER account')) {
         setRole('TEACHER')
-        err('You have a teacher account', 'Switched to the Teacher tab — sign in there')
+        setMode('signin')
+        err('You have a teacher account', 'Switched to Teacher — sign in there')
         return
       }
       if (message.includes('STUDENT account')) {
         setRole('STUDENT')
-        err('You have a student account', 'Switched to the Student tab — sign in there')
+        setMode('signin')
+        err('You have a student account', 'Switched to Student — sign in there')
         return
       }
       if (message.includes('Wrong password')) {
-        err('This account already exists', `${message} — your account was created the first time you signed in`)
+        err('Wrong password', 'Try again — or reset it by asking your institute admin.')
         return
       }
       if (message.includes('Invalid teacher key')) {
@@ -145,7 +179,7 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
         )
         return
       }
-      err('Sign in failed', message)
+      err(mode === 'signup' ? 'Could not create the account' : 'Sign in failed', message)
     } finally {
       setLoading(false)
     }
@@ -185,8 +219,43 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
       {/* Login card */}
       <Card className="card-3d card-inner-glow w-full">
         <CardContent className="p-6">
+          {/* Step 1 — what do you want to do? Two explicit doors: enter an
+              existing account, or create a new one. */}
+          <div
+            className="grid w-full grid-cols-2 gap-1 rounded-xl bg-secondary p-1"
+            role="tablist"
+            aria-label="Account action"
+          >
+            <button
+              id="mode-signin"
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signin'}
+              onClick={() => setMode('signin')}
+              className={
+                'h-9 rounded-lg text-sm font-semibold transition-all ' +
+                (mode === 'signin' ? 'bg-card text-ink shadow-sm' : 'text-label hover:text-ink')
+              }
+            >
+              Sign in
+            </button>
+            <button
+              id="mode-signup"
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signup'}
+              onClick={() => setMode('signup')}
+              className={
+                'h-9 rounded-lg text-sm font-semibold transition-all ' +
+                (mode === 'signup' ? 'bg-card text-ink shadow-sm' : 'text-label hover:text-ink')
+              }
+            >
+              New account
+            </button>
+          </div>
+
           <Tabs value={role} onValueChange={(v) => setRole(v as Role)}>
-            <TabsList className="grid w-full grid-cols-2 bg-secondary">
+            <TabsList className="mt-4 grid w-full grid-cols-2 bg-secondary">
               <TabsTrigger value="TEACHER" className="data-[state=active]:bg-card data-[state=active]:text-ink">
                 Teacher
               </TabsTrigger>
@@ -197,16 +266,18 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
           </Tabs>
 
           <form onSubmit={submit} className="mt-6 flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="hajira-name">Full name (new accounts)</Label>
-              <Input
-                id="hajira-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Needed only the first time"
-                autoComplete="name"
-              />
-            </div>
+            {mode === 'signup' ? (
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="hajira-name">Full name</Label>
+                <Input
+                  id="hajira-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="As it should appear on the attendance sheet"
+                  autoComplete="name"
+                />
+              </div>
+            ) : null}
             <div className="flex flex-col gap-2">
               <Label htmlFor="hajira-phone">Phone number</Label>
               <Input
@@ -227,13 +298,18 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={role === 'TEACHER' ? 'Create or enter your password' : 'Your password'}
-                autoComplete={role === 'TEACHER' ? 'new-password' : 'current-password'}
+                placeholder={mode === 'signup' ? 'Create a password (min 4 characters)' : 'Your password'}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 minLength={4}
                 required
               />
             </div>
-            {role === 'TEACHER' ? (
+            {role === 'TEACHER' && mode === 'signin' ? (
+              <p className="flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-2 text-xs text-label">
+                <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                Signing in never needs the institute key — just your phone and password.
+              </p>
+            ) : role === 'TEACHER' && mode === 'signup' ? (
               teacherExists === false ? (
                 <div
                   className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900"
@@ -283,8 +359,12 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
             >
               {loading ? (
                 <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
-              ) : role === 'TEACHER' ? (
-                'Continue as teacher'
+              ) : mode === 'signup' ? (
+                role === 'TEACHER' ? (
+                  'Create teacher account'
+                ) : (
+                  'Create student account'
+                )
               ) : (
                 'Sign in'
               )}
@@ -319,8 +399,9 @@ export default function LoginScreen({ onLogin }: { onLogin: (u: HajiraUser) => v
           </form>
 
           <p className="mt-4 text-center text-xs text-label">
-            Already have an account? Phone + password is enough. First time here? Add your name —
-            the account is created automatically and this password protects it from then on.
+            {mode === 'signin'
+              ? 'New here? Tap "New account" — your name, phone and a password create your account instantly.'
+              : 'Already have an account? Tap "Sign in" — phone + password is enough.'}
           </p>
         </CardContent>
       </Card>

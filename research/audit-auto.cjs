@@ -64,18 +64,25 @@ const waitText = (page, text, timeout = 15000) =>
 
 async function signup(page, { role, name, phone, password }) {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
-  await page.locator('#hajira-name').waitFor({ state: 'visible', timeout: 20000 })
+  await page.locator('#mode-signin').waitFor({ state: 'visible', timeout: 20000 })
   // hydration settle — on a cold dev server the first paint precedes React;
   // clicking before handlers attach would native-submit and reload the page
   await page.waitForTimeout(1500)
   await page.getByRole('tab', { name: role }).click()
+  // explicit sign-up mode (fresh contexts default to it — enforce anyway)
+  const signupBtn = page.locator('#mode-signup')
+  if ((await signupBtn.getAttribute('aria-selected')) !== 'true') await signupBtn.click()
+  await page.locator('#hajira-name').waitFor({ state: 'visible', timeout: 10000 })
   await page.fill('#hajira-name', name)
   await page.fill('#hajira-phone', phone)
   await page.fill('#hajira-password', password)
   const key = page.locator('#hajira-teacher-key')
   if (await key.isVisible().catch(() => false)) await key.fill('HAJIRA-TEACHER')
   await page
-    .getByRole('button', { name: role === 'TEACHER' ? 'Continue as teacher' : 'Sign in', exact: true })
+    .getByRole('button', {
+      name: role === 'TEACHER' ? 'Create teacher account' : 'Create student account',
+      exact: true,
+    })
     .click()
 }
 

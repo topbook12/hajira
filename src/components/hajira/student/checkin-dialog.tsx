@@ -29,10 +29,10 @@ import {
   api,
   bioSupported,
   fingerprintAssert,
+  getBestPosition,
   getBioStatus,
   getDeviceId,
   getSocket,
-  getPosition,
   type CheckInInfo,
   type HajiraUser,
 } from '@/lib/hajira-client'
@@ -91,7 +91,10 @@ export default function CheckinDialog({
 
   const locate = React.useCallback(async () => {
     setLocStatus('locating')
-    const p = await getPosition()
+    // Best-fix hunt: the first GPS answer is often Wi-Fi-based and wildly
+    // wrong (the "device beside the teacher shows far away" bug). Sample a
+    // few fixes and keep the most accurate one.
+    const p = await getBestPosition({ windowMs: 9000, accTarget: 25, timeoutMs: 6000 })
     if (p) {
       setLoc(p)
       setLocStatus('ok')
@@ -184,6 +187,7 @@ export default function CheckinDialog({
           code: finalCode || undefined,
           lat: loc?.lat,
           lng: loc?.lng,
+          acc: loc?.acc,
           deviceId: getDeviceId(),
           bioVerified: bio === 'ok',
           // Opted-in students who skip the sensor still get their attendance
@@ -412,13 +416,34 @@ export default function CheckinDialog({
                       Finding your location…
                     </p>
                   ) : locStatus === 'ok' ? (
-                    <p className="flex items-start gap-2 text-sm font-medium text-green">
-                      <MapPin className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                      Location found
-                      {loc?.acc != null ? (
-                        <span className="font-normal text-label">(accuracy ~{Math.round(loc.acc)} m)</span>
+                    <div className="flex flex-col gap-2">
+                      <p className="flex items-start gap-2 text-sm font-medium text-green">
+                        <MapPin className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                        Location found
+                        {loc?.acc != null ? (
+                          <span className="font-normal text-label">(accuracy ~{Math.round(loc.acc)} m)</span>
+                        ) : null}
+                      </p>
+                      {loc && (loc.acc ?? 0) > 150 ? (
+                        <div className="flex flex-col gap-2 rounded-lg bg-amber-50 px-3 py-2">
+                          <p className="flex items-start gap-2 text-xs text-amber-800">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                            Your phone&rsquo;s location is uncertain (±{Math.round(loc.acc ?? 0)} m) — this
+                            happens indoors. Step near a window or outside for a stronger signal, then retry.
+                          </p>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={locate}
+                            className="w-fit border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                            Retry for better GPS
+                          </Button>
+                        </div>
                       ) : null}
-                    </p>
+                    </div>
                   ) : (
                     <div className="flex flex-col gap-2">
                       <p className="flex items-start gap-2 text-sm text-amber-700">

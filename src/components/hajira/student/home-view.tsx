@@ -11,6 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   api,
+  getSocket,
   type ActiveSessionInfo,
   type HajiraUser,
   type StudentTotals,
@@ -163,18 +164,62 @@ export default function StudentHomeView({
     loadSlow()
   }, [load, loadSlow, reloadKey, scanSignal])
 
-  /* ADAPTIVE POLLING — the cost lever.
-     A live attendance window is precious: poll every 10s so the card and
-     the "already checked in" state stay fresh. With nothing live, 45s is
-     plenty — that cuts idle requests (Vercel invocations, Turso reads,
-     mobile battery and data) by ~78% without any UX loss. */
-  const liveCountLocal = (sessions ?? []).length
-  React.useEffect(() => {
-    const iv = setInterval(load, liveCountLocal > 0 ? 10_000 : 45_000)
-    return () => clearInterval(iv)
-  }, [load, liveCountLocal])
+  /* ADAPTIVE POLLING — both levers at once: "instant" during class, cheap
+     otherwise.
+     - Live session to check in          -> 5s  (attendance feels instant)
+     - Live but already checked in       -> 15s (just watching the window close)
+     - Idle near a scheduled class time  -> 12s (the teacher may start any
+       minute — the card appears without any refresh)
+     - Deep idle                         -> 30s
+     Background tabs poll nothing at all; coming back to the app refreshes
+     immediately. This is what keeps Vercel invocations, Turso reads and the
+     phone's battery/data low without ever making anyone press refresh. */
+  const liveAll = (sessions ?? []).length
+  const liveUnchecked = (sessions ?? []).filter((s) => !checkedMap[s.id]).length
+  const nearClassTime = React.useMemo(() => {
+    const slots = today ?? []
+    if (slots.length === 0) return false
+    const now = new Date()
+    const nowMin = now.getHours() * 60 + now.getMinutes()
+    return slots.some((s) => nowMin >= s.startMin - 20 && nowMin <= s.endMin + 20)
+  }, [today])
 
-  const liveCount = (sessions ?? []).filter((s) => !checkedMap[s.id]).length
+  const pollMs = liveAll > 0 ? (liveUnchecked > 0 ? 5_000 : 15_000) : nearClassTime ? 12_000 : 30_000
+
+  React.useEffect(() => {
+    const iv = setInterval(() => {
+      // a backgrounded tab is exactly where requests must NOT be spent
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      load()
+    }, pollMs)
+    return () => clearInterval(iv)
+  }, [load, pollMs])
+
+  /* Returning to the app is the moment fresh data matters most (the teacher
+     just started a session, or one just ended) — refresh instantly. */
+  React.useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [load])
+
+  /* Realtime accelerator — when the teacher starts or ends a session, the
+     relay pushes an event and the card appears/updates without waiting for
+     the next poll. No-op where realtime is off (e.g. on Vercel). */
+  React.useEffect(() => {
+    const sock = getSocket()
+    const onChanged = () => load()
+    sock.on('session:started', onChanged)
+    sock.on('session:closed', onChanged)
+    return () => {
+      sock.off('session:started', onChanged)
+      sock.off('session:closed', onChanged)
+    }
+  }, [load])
+
+  const liveCount = liveUnchecked
   const onTrack = (totals?.overallPct ?? 0) >= 70
 
   /* stable identity — the auto beacon's interval depends on its callbacks */

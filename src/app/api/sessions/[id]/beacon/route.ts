@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { badRequest, haversineM, requireUser, serverError, unauthorized } from '@/lib/hajira'
+import {
+  badRequest,
+  fenceFlagText,
+  fenceVerdict,
+  requireUser,
+  serverError,
+  unauthorized,
+} from '@/lib/hajira'
 import { rateLimit } from '@/lib/rate-limit'
 
 /**
@@ -34,6 +41,10 @@ async function POST_impl(
   const deviceId = String(body?.deviceId || '').trim()
   const lat = body?.lat == null ? null : Number(body.lat)
   const lng = body?.lng == null ? null : Number(body.lng)
+  // Reported GPS accuracy — lets the fence judge the best plausible position
+  // instead of punishing students for their phone's weak indoor fix.
+  const accRaw = body?.acc == null ? null : Number(body.acc)
+  const acc = accRaw != null && Number.isFinite(accRaw) ? Math.max(0, accRaw) : null
 
   // Beacons arrive every ~15s per student — a loose budget, only to stop
   // runaway loops, not honest usage.
@@ -59,7 +70,7 @@ async function POST_impl(
     return NextResponse.json({ error: 'The auto-attendance window has ended' }, { status: 410 })
   }
 
-  // WHERE — the whole proof in this mode
+  // WHERE — the whole proof in this mode (accuracy-aware, same as check-in)
   const flags: string[] = []
   let gpsOk = false
   let distanceM: number | null = null
@@ -68,9 +79,10 @@ async function POST_impl(
   } else if (!session.requireGps || session.lat == null || session.lng == null) {
     gpsOk = true // defensive: auto sessions always require GPS, but never trap a student in an impossible state
   } else {
-    distanceM = Math.round(haversineM(session.lat, session.lng, lat, lng) * 10) / 10
-    gpsOk = distanceM <= session.radiusM
-    if (!gpsOk) flags.push(`Outside classroom range (~${Math.round(distanceM)} m)`)
+    const v = fenceVerdict(session.lat, session.lng, session.radiusM, lat, lng, acc)
+    distanceM = v.distM
+    gpsOk = v.ok
+    if (!gpsOk) flags.push(fenceFlagText(v.distM, acc))
   }
 
   // WHO — same device binding as the manual check-in

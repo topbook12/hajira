@@ -436,7 +436,14 @@ export async function logout(): Promise<void> {
 
 /* ------------------------------- geolocation ----------------------------- */
 
-export function getPosition(): Promise<{ lat: number; lng: number; acc?: number } | null> {
+export type GeoFix = { lat: number; lng: number; acc?: number }
+
+/**
+ * ONE GPS fix. maximumAge is 0 on purpose: a cached fix can come from the
+ * LAST place the phone used location — the exact mechanism behind
+ * "my device is beside the teacher but it says I am far away".
+ */
+function oneFix(timeoutMs: number): Promise<GeoFix | null> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve(null)
@@ -445,9 +452,59 @@ export function getPosition(): Promise<{ lat: number; lng: number; acc?: number 
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy }),
       () => resolve(null),
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 }
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
     )
   })
+}
+
+/** A single fresh fix — for call sites that just need "a" fix quickly. */
+export function getPosition(): Promise<GeoFix | null> {
+  return oneFix(8000)
+}
+
+export type BestPosOpts = {
+  /** total time budget for the whole hunt (ms) */
+  windowMs?: number
+  /** stop early once a fix this accurate (or better) arrives */
+  accTarget?: number
+  /** hard timeout for each individual fix (ms) */
+  timeoutMs?: number
+  /** maximum number of GPS attempts */
+  maxAttempts?: number
+}
+
+/**
+ * BEST-FIX GPS hunt.
+ *
+ * Phones answer the first `getCurrentPosition` quickly — and that first fix
+ * is often Wi-Fi-based and wildly wrong (hundreds of metres, sometimes
+ * kilometres). Instead of trusting it, sample a few times within the time
+ * budget and return the MOST ACCURATE fix seen. Real GPS usually locks
+ * within a few seconds, so the hunt stops early on a good fix; indoors it
+ * at least reports the true accuracy along with the fix, so the server and
+ * UI can explain what happened instead of blaming the student.
+ */
+export async function getBestPosition(opts?: BestPosOpts): Promise<GeoFix | null> {
+  const windowMs = opts?.windowMs ?? 9000
+  const accTarget = opts?.accTarget ?? 30
+  const timeoutMs = opts?.timeoutMs ?? 6000
+  const maxAttempts = opts?.maxAttempts ?? 3
+
+  const deadline = Date.now() + windowMs
+  let best: GeoFix | null = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 500) break
+    const fix = await oneFix(Math.min(timeoutMs, remaining))
+    if (fix) {
+      if (!best || (fix.acc ?? Infinity) < (best.acc ?? Infinity)) best = fix
+      if ((fix.acc ?? Infinity) <= accTarget) break // good enough — done
+    }
+    // Leave the remaining budget for a retry only if there is real time left
+    if (deadline - Date.now() < 1500) break
+  }
+  return best
 }
 
 /* --------------------------- WebAuthn fingerprint ------------------------ */

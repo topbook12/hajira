@@ -9,6 +9,11 @@ import { normalizeBdPhone } from '@/lib/phone'
 /**
  * Sign in — or create an account on first use (find-or-create with password).
  *
+ * - `mode: 'signin'`  -> the account MUST already exist (clear error if not).
+ * - `mode: 'signup'`  -> creates the account (clear error if it already has
+ *                        a password — the user should switch to Sign in).
+ * - no mode (legacy)  -> find-or-create, the pre-modes behavior.
+ *
  * - Phone numbers are CANONICALIZED (01XXXXXXXXX): 015…, +880152…, 880152…
  *   and 152… all reach the same account on every device.
  * - Accounts are unique per (phone, role): one number may hold a teacher
@@ -27,6 +32,7 @@ export async function POST(req: NextRequest) {
     const password = String(body?.password || '')
     const role = body?.role === 'TEACHER' ? 'TEACHER' : 'STUDENT'
     const teacherKey = String(body?.teacherKey || '').trim()
+    const mode = body?.mode === 'signup' ? 'signup' : body?.mode === 'signin' ? 'signin' : null
 
     // Brute-force guard: per-phone AND per-IP budgets. Honest errors tell
     // the user how long to wait instead of leaving them confused.
@@ -54,6 +60,11 @@ export async function POST(req: NextRequest) {
     if (user) {
       // Existing account
       if (user.passwordHash) {
+        if (mode === 'signup') {
+          // A brand-new signup on a number that already owns this account —
+          // the user almost certainly wants Sign in, not a dupe.
+          return badRequest('This number already has an account — switch to "Sign in" above')
+        }
         if (!verifyPassword(password, user.passwordHash)) {
           return badRequest('Wrong password for this account')
         }
@@ -89,6 +100,16 @@ export async function POST(req: NextRequest) {
         other.role === 'TEACHER'
           ? 'This number already has a TEACHER account — switch the tab on top to Teacher and sign in'
           : 'This number already has a STUDENT account — switch the tab on top to Student and sign in'
+      )
+    }
+
+    // Explicit "Sign in" mode: there is no same-role account to enter, so
+    // say exactly that instead of silently creating one (the #1 confusion
+    // the old find-or-create form produced).
+    if (mode === 'signin') {
+      return NextResponse.json(
+        { error: 'No account for this number — tap "New account" above to create one' },
+        { status: 404 }
       )
     }
 

@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { badRequest, haversineM, requireUser, serverError, unauthorized, verifyCode } from '@/lib/hajira'
+import {
+  badRequest,
+  fenceFlagText,
+  fenceVerdict,
+  requireUser,
+  serverError,
+  unauthorized,
+  verifyCode,
+} from '@/lib/hajira'
 
 /**
  * Student check-in — the 3-proof verification engine:
@@ -20,6 +28,10 @@ async function POST_impl(req: NextRequest) {
   const bioVerified = !!body?.bioVerified
   const lat = body?.lat == null ? null : Number(body.lat)
   const lng = body?.lng == null ? null : Number(body.lng)
+  // Reported GPS accuracy (metres) from the browser — the fence uses it to
+  // avoid punishing students for the PHONE's error, not their own.
+  const accRaw = body?.acc == null ? null : Number(body.acc)
+  const acc = accRaw != null && Number.isFinite(accRaw) ? Math.max(0, accRaw) : null
 
   if (!sessionId) return badRequest('Session ID required')
   if (!deviceId) return badRequest('Device ID required')
@@ -51,6 +63,9 @@ async function POST_impl(req: NextRequest) {
   }
 
   const flags: string[] = []
+  /** Review notes that do NOT change the status — e.g. tolerance rescued a
+      student whose phone GPS was inaccurate while they sat in the room. */
+  const notes: string[] = []
   let method = 'BUTTON'
   let gpsOk = !session.requireGps
   let distanceM: number | null = null
@@ -71,14 +86,24 @@ async function POST_impl(req: NextRequest) {
     flags.push('Attendance code missing (scan the QR or type the PIN)')
   }
 
-  // Proof 2 (WHERE): GPS geofence
+  // Proof 2 (WHERE): GPS geofence — accuracy-aware. The browser's reported
+  // accuracy is subtracted from the measured distance (capped by
+  // GPS_ACCURACY_TOLERANCE_M), so a phone with a weak indoor fix standing in
+  // the room is not flagged as "far away". A genuinely far student still is.
   if (session.requireGps) {
     if (lat == null || lng == null) {
       flags.push('GPS unavailable (grant location permission)')
     } else {
-      distanceM = Math.round(haversineM(session.lat!, session.lng!, lat, lng) * 10) / 10
-      gpsOk = distanceM <= session.radiusM
-      if (!gpsOk) flags.push(`Outside classroom range (~${Math.round(distanceM)} m)`)
+      const v = fenceVerdict(session.lat!, session.lng!, session.radiusM, lat, lng, acc)
+      distanceM = v.distM
+      gpsOk = v.ok
+      if (!v.ok) {
+        flags.push(fenceFlagText(v.distM, acc))
+      } else if (v.accUsed && acc != null) {
+        notes.push(
+          `Counted with GPS accuracy ±${Math.round(acc)} m — measured ~${Math.round(v.distM)} m from the room`
+        )
+      }
     }
   }
 
@@ -128,7 +153,7 @@ async function POST_impl(req: NextRequest) {
         bioVerified,
         gpsOk,
         deviceId,
-        flags: flags.length ? JSON.stringify(flags) : null,
+        flags: [...notes, ...flags].length ? JSON.stringify([...notes, ...flags]) : null,
       },
     })
   } catch (e: unknown) {
@@ -156,7 +181,7 @@ async function POST_impl(req: NextRequest) {
       distanceM: checkIn.distanceM,
       bioVerified: checkIn.bioVerified,
       gpsOk: checkIn.gpsOk,
-      flags,
+      flags: [...notes, ...flags],
       createdAt: checkIn.createdAt,
     },
     className: session.class.name,
