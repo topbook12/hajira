@@ -23,6 +23,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import {
   api,
+  api304,
   getSocket,
   type LiveCheckInRow,
   type QrInfo,
@@ -54,22 +55,32 @@ export default function TeacherLiveSession({
   const [checkIns, setCheckIns] = React.useState<LiveCheckInRow[]>([])
   const [rosterCount, setRosterCount] = React.useState(0)
   const [qr, setQr] = React.useState<QrInfo | null>(null)
+  /** epoch ms when the current QR/PIN slot expires — drives the local countdown */
+  const [qrEndsAt, setQrEndsAt] = React.useState<number | null>(null)
   const [closing, setClosing] = React.useState(false)
   const expiredHandled = React.useRef(false)
+  /** last ETag — unchanged roster polls come back as 304 with no body */
+  const etagRef = React.useRef<string | null>(null)
 
   const { remainingSec } = useCountdown(session?.endsAt ?? null)
   const ended = !session || session.status !== 'ACTIVE' || remainingSec <= 0
+  /** local tick for the rotating code — no poll needed to watch it expire */
+  const { remainingSec: qrRemain } = useCountdown(qrEndsAt ? new Date(qrEndsAt) : null)
 
   const load = React.useCallback(async () => {
     try {
-      const d = await api<TeacherSessionData>(`/api/sessions/${sessionId}`)
-      setSession(d.session ?? null)
-      setCheckIns(Array.isArray(d.checkIns) ? d.checkIns : [])
-      setRosterCount(Number.isFinite(d.rosterCount) ? d.rosterCount : 0)
+      const r = await api304<TeacherSessionData>(`/api/sessions/${sessionId}`, etagRef.current)
+      if (r) {
+        etagRef.current = r.etag || null
+        const d = r.data
+        setSession(d.session ?? null)
+        setCheckIns(Array.isArray(d.checkIns) ? d.checkIns : [])
+        setRosterCount(Number.isFinite(d.rosterCount) ? d.rosterCount : 0)
+      }
     } catch (e) {
       err('Could not load the session', e instanceof Error ? e.message : undefined)
     }
-  }, [sessionId])
+  }, [sessionId, err])
 
   /* initial load + realtime join */
   React.useEffect(() => {
@@ -115,15 +126,16 @@ export default function TeacherLiveSession({
   }, [sessionId, load])
 
   /* polling fallback — guarantees the count stays true even if the realtime
-     relay blips; payload is a tiny JSON summary, so 5s is negligible.
-     A pocketed phone polls nothing — requests only run while the teacher is
-     actually looking at this screen. */
+     relay blips; payload is a tiny JSON summary, so 4s is negligible, and an
+     unchanged roster answers 304 with no body at all. A pocketed phone
+     polls nothing — requests only run while the teacher is actually looking
+     at this screen. */
   React.useEffect(() => {
     if (ended) return
     const iv = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       load()
-    }, 5000)
+    }, 4000)
     return () => clearInterval(iv)
   }, [ended, load])
 
@@ -136,28 +148,50 @@ export default function TeacherLiveSession({
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [load])
 
-  /* rotating QR / PIN poll — every 5s while live. LOCATION-ONLY sessions
-     (requireCode=false) show no code at all, so there is nothing to poll. */
+  /* rotating QR / PIN — SLOT-ALIGNED, not fixed-interval: the code is
+     valid for exactly 30s, so the app fetches once per slot (2 pulls/min
+     instead of 12) and ticks the countdown locally from the slot boundary.
+     LOCATION-ONLY sessions (requireCode=false) show no code at all. */
   React.useEffect(() => {
     if (ended || session?.requireCode === false) {
       setQr(null)
+      setQrEndsAt(null)
       return
     }
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | null = null
     const pull = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (!alive) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        // hidden — try again shortly; the visibility listener fires a pull too
+        timer = setTimeout(pull, 3000)
+        return
+      }
       try {
         const q = await api<QrInfo>(`/api/sessions/${sessionId}/qr`)
-        if (alive) setQr(q)
+        if (!alive) return
+        setQr(q)
+        setQrEndsAt(Date.now() + q.expiresInSec * 1000)
+        // next slot begins exactly when this one expires (+ a small guard)
+        timer = setTimeout(pull, Math.max(1000, q.expiresInSec * 1000 + 800))
       } catch {
-        /* QR poll failure is non-fatal */
+        /* QR poll failure is non-fatal — retry shortly */
+        if (alive) timer = setTimeout(pull, 5000)
       }
     }
     pull()
-    const iv = setInterval(pull, 5000)
+    const onVisible = () => {
+      // coming back to the screen — grab the current slot immediately
+      if (document.visibilityState === 'visible') {
+        if (timer) clearTimeout(timer)
+        pull()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       alive = false
-      clearInterval(iv)
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [sessionId, ended, session?.requireCode])
 
@@ -346,12 +380,12 @@ export default function TeacherLiveSession({
             </p>
             <div className="w-full max-w-[220px]">
               <Progress
-                value={(qr.expiresInSec / 30) * 100}
+                value={Math.max(0, Math.min(100, ((qrRemain ?? 0) / 30) * 100))}
                 className="h-1.5 [&>div]:bg-gold-deep"
                 aria-label="Code validity"
               />
               <p className="mt-1 text-center text-xs text-label">
-                New code in {qr.expiresInSec} seconds
+                New code in {qrRemain ?? 0} seconds
               </p>
             </div>
           </CardContent>

@@ -49,12 +49,15 @@ export default function AutoPresenceBeacon({
   const [state, setState] = React.useState<BeaconState>({ kind: 'locating' })
   const busy = React.useRef(false)
   const announced = React.useRef(false)
+  /** once PRESENT is on record, more beacons prove nothing — stop spending */
+  const counted = React.useRef(false)
   /** accuracy of the fix we last beaconed with — drives the weak-GPS hint */
   const lastAcc = React.useRef<number | undefined>(undefined)
   const [lastAccShown, setLastAccShown] = React.useState<number | undefined>(undefined)
 
   const beacon = React.useCallback(async () => {
     if (busy.current) return
+    if (counted.current) return
     // never send a doomed request — once the window is over the server
     // would only answer 410 (the early-close case is handled by the 410
     // path below; this guard covers the natural expiry)
@@ -76,6 +79,7 @@ export default function AutoPresenceBeacon({
       })
 
       if (res.checkIn?.status === 'PRESENT') {
+        counted.current = true // attendance is on the record — stop beacons
         setState({ kind: 'counted', distanceM: res.checkIn.distanceM ?? null })
         if (!announced.current) {
           announced.current = true

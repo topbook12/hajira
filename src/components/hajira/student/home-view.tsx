@@ -11,6 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   api,
+  api304,
   getSocket,
   type ActiveSessionInfo,
   type HajiraUser,
@@ -87,26 +88,39 @@ export default function StudentHomeView({
   const loadedOnce = React.useRef(false)
   const scanSignalRef = React.useRef(scanSignal)
   const scanHandledRef = React.useRef(scanHandled)
+  /** last ETag + last accepted payload — 304 polls reuse them, zero bytes */
+  const etagRef = React.useRef<string | null>(null)
+  const dataRef = React.useRef<{ sessions: ActiveSessionInfo[]; checked: Record<string, boolean> }>({
+    sessions: [],
+    checked: {},
+  })
 
   const load = React.useCallback(async () => {
     // FAST POLL — one cheap request. Sessions + "already checked in" arrive
     // together from /api/sessions/active (1 request replaced 3 + N).
+    // If-None-Match makes an unchanged poll a 304 with NO body: the app is
+    // checked every few seconds without moving a single useful byte.
     try {
-      const r = await api<{
+      const r = await api304<{
         sessions: ActiveSessionInfo[]
         checkedSessionIds?: string[]
-      }>('/api/sessions/active')
-      const list = r.sessions ?? []
-      setSessions(list)
-      setCheckedMap(Object.fromEntries((r.checkedSessionIds ?? []).map((id) => [id, true])))
+      }>('/api/sessions/active', etagRef.current)
+      if (r) {
+        etagRef.current = r.etag || null
+        const list = r.data.sessions ?? []
+        const checked = Object.fromEntries((r.data.checkedSessionIds ?? []).map((id) => [id, true]))
+        dataRef.current = { sessions: list, checked }
+        setSessions(list)
+        setCheckedMap(checked)
+      }
 
       /* Scan FAB was tapped — open the first unchecked live session straight
          into the camera scanner. If nothing is live, say so honestly. */
       if (scanSignalRef.current > scanHandledRef.current) {
         scanHandledRef.current = scanSignalRef.current
         onScanHandled?.(scanSignalRef.current)
-        const checked = new Set(r.checkedSessionIds ?? [])
-        const target = list.find((s) => !checked.has(s.id))
+        const { sessions: list, checked } = dataRef.current
+        const target = list.find((s) => !checked[s.id])
         if (target) {
           setCheckinSession(target)
           setOpenScannerNow(true)
@@ -166,11 +180,12 @@ export default function StudentHomeView({
 
   /* ADAPTIVE POLLING — both levers at once: "instant" during class, cheap
      otherwise.
-     - Live session to check in          -> 5s  (attendance feels instant)
+     - Live session to check in          -> 4s  (attendance feels instant)
      - Live but already checked in       -> 15s (just watching the window close)
-     - Idle near a scheduled class time  -> 12s (the teacher may start any
+     - Idle near a scheduled class time  -> 10s (the teacher may start any
        minute — the card appears without any refresh)
-     - Deep idle                         -> 30s
+     - Deep idle                         -> 20s (and with If-None-Match an
+       unchanged poll carries no body at all)
      Background tabs poll nothing at all; coming back to the app refreshes
      immediately. This is what keeps Vercel invocations, Turso reads and the
      phone's battery/data low without ever making anyone press refresh. */
@@ -184,7 +199,7 @@ export default function StudentHomeView({
     return slots.some((s) => nowMin >= s.startMin - 20 && nowMin <= s.endMin + 20)
   }, [today])
 
-  const pollMs = liveAll > 0 ? (liveUnchecked > 0 ? 5_000 : 15_000) : nearClassTime ? 12_000 : 30_000
+  const pollMs = liveAll > 0 ? (liveUnchecked > 0 ? 4_000 : 15_000) : nearClassTime ? 10_000 : 20_000
 
   React.useEffect(() => {
     const iv = setInterval(() => {

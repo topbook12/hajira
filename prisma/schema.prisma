@@ -73,6 +73,14 @@ model Session {
   secret      String // HMAC secret for rotating QR/PIN
   lat         Float?
   lng         Float?
+  /// GPS accuracy (m) of the TEACHER's fix when the fence was centred.
+  /// The fence folds it into its tolerance — a weak classroom fix must not
+  /// punish students whose phones were more accurate than the teacher's.
+  anchorAcc   Float?
+  /// True when the teacher started this session DESPITE a drift warning.
+  /// A confirmed-suspicious anchor must not become the drift reference for
+  /// the next session — otherwise one bad lock poisons the class history.
+  anchorForced Boolean @default(false)
   radiusM     Int      @default(100)
   requireGps  Boolean  @default(true)
   requireCode Boolean  @default(true) // rotating QR/PIN required for check-in

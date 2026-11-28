@@ -111,40 +111,64 @@ export default function TeacherClassDetail({
     load()
   }, [load])
 
-  const startSession = async () => {
+  const startSession = async (attempt: 1 | 2 | 3 = 1, force = false) => {
     setStarting(true)
     try {
       // The teacher's fix becomes the geofence centre — a bad first fix used
       // to centre the fence kilometres away and flag every honest student.
-      // Hunt for the most accurate fix before locking it in.
+      // Hunt for the most accurate fix before locking it in (watch-based:
+      // the GPS chip converges past the first Wi-Fi answer).
       const pos = await getBestPosition({ windowMs: 8000, accTarget: 40, timeoutMs: 6000 })
-      const res = await api<{
-        session: { id: string; classId: string }
-        warning?: string
-      }>('/api/sessions', {
-        method: 'POST',
-        body: {
-          classId,
-          durationSec: Number(durationSec),
-          radiusM: radius,
-          requireGps,
-          requireCode: autoPresence ? false : requireCode,
-          autoPresence,
-          lat: pos?.lat,
-          lng: pos?.lng,
-        },
-      })
-      if (res.warning) ok('Warning', res.warning)
-      getSocket().emit('session:started', { classId, session: res.session })
-      if (requireGps && (pos?.acc ?? 0) > 150) {
-        ok(
-          'Session is live!',
-          `Note: your GPS was weak (±${Math.round(pos?.acc ?? 0)} m) when centering the room. If students are flagged unfairly, widen the radius next session.`
-        )
-      } else {
-        ok('Session is live!', 'Students can now check in')
+      try {
+        const res = await api<{
+          session: { id: string; classId: string }
+          warning?: string
+        }>('/api/sessions', {
+          method: 'POST',
+          body: {
+            classId,
+            durationSec: Number(durationSec),
+            radiusM: radius,
+            requireGps,
+            requireCode: autoPresence ? false : requireCode,
+            autoPresence,
+            lat: pos?.lat,
+            lng: pos?.lng,
+            anchorAcc: pos?.acc,
+            force,
+          },
+        })
+        if (res.warning) ok('Warning', res.warning)
+        getSocket().emit('session:started', { classId, session: res.session })
+        if (requireGps && (pos?.acc ?? 0) > 150) {
+          ok(
+            'Session is live!',
+            `Note: your GPS was weak (±${Math.round(pos?.acc ?? 0)} m) when centering the room — it was saved with the session, so the fence forgives its error. If students are still flagged unfairly, widen the radius next session.`
+          )
+        } else {
+          ok('Session is live!', 'Students can now check in')
+        }
+        onLive(res.session.id)
+      } catch (e) {
+        // The server checked the fresh anchor against where this class last
+        // met. A big drift usually means a wrong Wi-Fi/cell lock, not a room
+        // change — offer a retry with a fresh hunt, or start anyway.
+        const err409 = e as Error & { status?: number }
+        if (err409.status === 409 && attempt < 3 && typeof window !== 'undefined') {
+          const retry = window.confirm(
+            `${err409.message}\n\n` +
+              'OK — try a FRESH GPS fix (step near a window, keep the phone still for a few seconds)\n' +
+              'Cancel — start anyway with this location'
+          )
+          if (retry) {
+            await startSession((attempt + 1) as 2 | 3, false)
+          } else {
+            await startSession(attempt, true)
+          }
+          return
+        }
+        throw e
       }
-      onLive(res.session.id)
     } catch (e) {
       err('Could not start the session', e instanceof Error ? e.message : undefined)
     } finally {
@@ -452,7 +476,7 @@ export default function TeacherClassDetail({
           </p>
 
           <Button
-            onClick={startSession}
+            onClick={() => startSession()}
             disabled={starting}
             className="btn-3d btn-gold w-full font-semibold sm:w-fit sm:self-start"
           >

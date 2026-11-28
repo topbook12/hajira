@@ -94,7 +94,7 @@ async function POST_impl(req: NextRequest) {
     if (lat == null || lng == null) {
       flags.push('GPS unavailable (grant location permission)')
     } else {
-      const v = fenceVerdict(session.lat!, session.lng!, session.radiusM, lat, lng, acc)
+      const v = fenceVerdict(session.lat!, session.lng!, session.radiusM, lat, lng, acc, session.anchorAcc)
       distanceM = v.distM
       gpsOk = v.ok
       if (!v.ok) {

@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { forbidden, requireUser, serverError, sweepAutoAbsences, unauthorized } from '@/lib/hajira'
+import {
+  etagOf,
+  forbidden,
+  notModified,
+  notModifiedResponse,
+  requireUser,
+  serverError,
+  sweepAutoAbsences,
+  unauthorized,
+} from '@/lib/hajira'
 
 /** Live session detail — teacher sees all check-ins, student sees own + counts */
 async function GET_impl(
@@ -39,7 +48,7 @@ async function GET_impl(
       include: { student: { select: { id: true, name: true, phone: true } } },
       orderBy: { createdAt: 'desc' },
     })
-    return NextResponse.json({
+    const payload = {
       role: 'TEACHER',
       session: {
         id: session.id,
@@ -69,7 +78,13 @@ async function GET_impl(
         flags: c.flags ? JSON.parse(c.flags) : [],
         createdAt: c.createdAt,
       })),
-    })
+    }
+    // The teacher's live screen re-checks this every 4s while the window is
+    // open — with the ETag, an unchanged roster answers 304 and moves no
+    // bytes; a new check-in changes the payload and breaks the 304 honestly.
+    const etag = etagOf(payload)
+    if (notModified(req, etag)) return notModifiedResponse(etag)
+    return NextResponse.json(payload, { headers: { ETag: etag } })
   }
 
   // STUDENT
@@ -85,7 +100,7 @@ async function GET_impl(
     where: { sessionId: id, status: 'PRESENT' },
   })
 
-  return NextResponse.json({
+  const payload = {
     role: 'STUDENT',
     session: {
       id: session.id,
@@ -112,7 +127,10 @@ async function GET_impl(
           createdAt: mine.createdAt,
         }
       : null,
-  })
+  }
+  const etag = etagOf(payload)
+  if (notModified(req, etag)) return notModifiedResponse(etag)
+  return NextResponse.json(payload, { headers: { ETag: etag } })
 }
 
 export async function GET(

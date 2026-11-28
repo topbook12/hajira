@@ -79,17 +79,38 @@ export function haversineM(lat1: number, lng1: number, lat2: number, lng2: numbe
  */
 export const GPS_ACCURACY_TOLERANCE_M = 150
 
+/** Combined student+anchor tolerance can never exceed this (anti-cheat cap). */
+export const GPS_TOTAL_TOLERANCE_CAP_M = 200
+
+/**
+ * Judge a student fix against the classroom fence — with BOTH error sources
+ * priced in:
+ *
+ *  - the STUDENT's fix accuracy (reported by their phone), and
+ *  - the ANCHOR's accuracy — the teacher's own GPS fix when the session
+ *    started, which used to be treated as a perfect point.
+ *
+ * "Two phones side by side, system says far apart" is the classic signature
+ * of exactly this: the student's fix is ±80 m and the teacher's anchor was
+ * ±120 m, so the raw distance between two people in the SAME room reads
+ * ~200 m. Subtracting only the student's tolerance flagged them anyway.
+ */
 export function fenceVerdict(
   fenceLat: number,
   fenceLng: number,
   radiusM: number,
   lat: number,
   lng: number,
-  accM?: number | null
+  accM?: number | null,
+  anchorAccM?: number | null
 ) {
   const distM = Math.round(haversineM(fenceLat, fenceLng, lat, lng) * 10) / 10
   const acc = accM != null && Number.isFinite(accM) ? Math.max(0, accM) : 0
-  const tol = Math.min(acc, GPS_ACCURACY_TOLERANCE_M)
+  const anchorAcc = anchorAccM != null && Number.isFinite(anchorAccM) ? Math.max(0, anchorAccM) : 0
+  const tol = Math.min(
+    Math.min(acc, GPS_ACCURACY_TOLERANCE_M) + Math.min(anchorAcc, GPS_ACCURACY_TOLERANCE_M),
+    GPS_TOTAL_TOLERANCE_CAP_M
+  )
   const effM = Math.max(0, distM - tol)
   const ok = effM <= radiusM
   const accUsed = ok && distM > radiusM
@@ -159,6 +180,30 @@ export function verifyCode(
     return { ok: false, method: 'PIN' }
   }
   return { ok: false, method: 'PIN' }
+}
+
+/* ---------- etag / 304 polling ---------- */
+
+/**
+ * Strong ETag for a JSON payload. Poll-heavy dashboards send this back as
+ * If-None-Match on the next tick: when nothing changed the server answers
+ * 304 with NO body, so "the same check every few seconds" stops moving
+ * bytes entirely (mobile data for students, bandwidth on the host).
+ */
+export function etagOf(payload: unknown): string {
+  return `"${crypto.createHash('sha1').update(JSON.stringify(payload)).digest('hex')}"`
+}
+
+/** True when the client already holds this exact payload. */
+export function notModified(req: NextRequest, etag: string): boolean {
+  const inm = req.headers.get('if-none-match')
+  if (!inm) return false
+  return inm.split(',').some((t) => t.trim().replace(/^W\//, '') === etag)
+}
+
+/** An honest, body-less 304 that carries the ETag for the next round. */
+export function notModifiedResponse(etag: string) {
+  return new NextResponse(null, { status: 304, headers: { ETag: etag } })
 }
 
 /* ---------- misc ---------- */

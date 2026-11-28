@@ -79,7 +79,7 @@ async function POST_impl(
   } else if (!session.requireGps || session.lat == null || session.lng == null) {
     gpsOk = true // defensive: auto sessions always require GPS, but never trap a student in an impossible state
   } else {
-    const v = fenceVerdict(session.lat, session.lng, session.radiusM, lat, lng, acc)
+    const v = fenceVerdict(session.lat, session.lng, session.radiusM, lat, lng, acc, session.anchorAcc)
     distanceM = v.distM
     gpsOk = v.ok
     if (!gpsOk) flags.push(fenceFlagText(v.distM, acc))

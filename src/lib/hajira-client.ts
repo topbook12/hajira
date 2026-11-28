@@ -394,6 +394,68 @@ async function rawFetch<T>(path: string, opts: ApiOpts): Promise<T> {
   return (await res.json()) as T
 }
 
+/**
+ * ETag-aware GET — the polling workhorse for dashboards.
+ *
+ * The client stores the ETag a response carried and sends it back as
+ * If-None-Match on the next poll. When nothing changed the server answers
+ * 304 with NO body: the same bytes across every poll drop from kilobytes to
+ * nothing — less mobile data for students, less bandwidth on the host, and
+ * no wasted JSON parsing. Returns null on 304 ("keep what you have"), or
+ * the fresh payload plus the ETag to remember.
+ */
+export async function api304<T>(
+  path: string,
+  etag: string | null
+): Promise<{ data: T; etag: string } | null> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await fetch(path, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(etag ? { 'If-None-Match': etag } : {}),
+      },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    })
+  } catch (e) {
+    clearTimeout(timer)
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      throw new Error('The request timed out — check your internet and try again')
+    }
+    throw new Error('No internet connection — check your mobile data or Wi-Fi')
+  }
+  clearTimeout(timer)
+
+  if (res.status === 304) return null // nothing changed — keep the current UI
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      setUser(null)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('hajira:unauthorized'))
+      }
+    }
+    const data = (await res.json().catch(() => null)) as { error?: string } | null
+    const msg =
+      data?.error ??
+      (res.status >= 502 && res.status <= 504
+        ? 'The server is waking up — try again in a moment'
+        : 'Something went wrong — try again')
+    const err = new Error(msg) as Error & { status?: number }
+    err.status = res.status
+    throw err
+  }
+
+  const newEtag = res.headers.get('ETag') ?? ''
+  const data = (await res.json()) as T
+  return { data, etag: newEtag }
+}
+
 export async function api<T>(path: string, opts?: ApiOpts): Promise<T> {
   const method = opts?.method ?? 'GET'
   const isGet = method === 'GET'
@@ -469,27 +531,91 @@ export type BestPosOpts = {
   accTarget?: number
   /** hard timeout for each individual fix (ms) */
   timeoutMs?: number
-  /** maximum number of GPS attempts */
+  /** maximum number of GPS attempts (sequential-fallback only) */
   maxAttempts?: number
 }
 
-/**
- * BEST-FIX GPS hunt.
- *
- * Phones answer the first `getCurrentPosition` quickly — and that first fix
- * is often Wi-Fi-based and wildly wrong (hundreds of metres, sometimes
- * kilometres). Instead of trusting it, sample a few times within the time
- * budget and return the MOST ACCURATE fix seen. Real GPS usually locks
- * within a few seconds, so the hunt stops early on a good fix; indoors it
- * at least reports the true accuracy along with the fix, so the server and
- * UI can explain what happened instead of blaming the student.
- */
-export async function getBestPosition(opts?: BestPosOpts): Promise<GeoFix | null> {
-  const windowMs = opts?.windowMs ?? 9000
-  const accTarget = opts?.accTarget ?? 30
-  const timeoutMs = opts?.timeoutMs ?? 6000
-  const maxAttempts = opts?.maxAttempts ?? 3
+/** Minimum time a watch-hunt runs before it may accept ANY fix (ms).
+ *  The very first callback is usually a network fix (Wi-Fi / cell tower)
+ *  whose accuracy is often wildly optimistic — a reported ±30 m can really
+ *  be a kilometre off. Waiting ~2 s lets the GPS chip converge past that
+ *  first lie. Without this, two phones side by side could report positions
+ *  far apart because one of them answered from a stale Wi-Fi database. */
+const WATCH_MIN_ELAPSED_MS = 2000
 
+/**
+ * WATCH-BASED GPS hunt — the primary strategy.
+ *
+ * `watchPosition` keeps the GPS engine running, so fixes arrive CONTINUOUSLY
+ * and get progressively better as satellites lock. That is exactly what the
+ * old sequential `getCurrentPosition` loop could not do: every one-shot call
+ * cold-started and often answered the same Wi-Fi fix again. Here the first
+ * (network) fix is only a starting point — by 3-5 s a real satellite fix
+ * usually overtakes it, and the hunt returns the most accurate one seen.
+ */
+function watchHunt(windowMs: number, accTarget: number, timeoutMs: number): Promise<GeoFix | null> {
+  return new Promise((resolve) => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation ||
+      typeof navigator.geolocation.watchPosition !== 'function'
+    ) {
+      resolve(null)
+      return
+    }
+    const start = Date.now()
+    let best: GeoFix | null = null
+    let done = false
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = (result: GeoFix | null) => {
+      if (done) return
+      done = true
+      navigator.geolocation.clearWatch(watchId)
+      clearTimeout(timer)
+      if (graceTimer) clearTimeout(graceTimer)
+      resolve(result)
+    }
+
+    const timer = setTimeout(() => finish(best), windowMs)
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const fix: GeoFix = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          acc: pos.coords.accuracy,
+        }
+        if (!best || (fix.acc ?? Infinity) < (best.acc ?? Infinity)) best = fix
+        const elapsed = Date.now() - start
+        if ((fix.acc ?? Infinity) <= accTarget && elapsed >= Math.min(WATCH_MIN_ELAPSED_MS, windowMs)) {
+          // A good-enough fix — but give the GPS chip a short grace period
+          // to hand us an even better one before we commit.
+          if (!graceTimer) {
+            graceTimer = setTimeout(() => finish(best), Math.min(1200, Math.max(0, windowMs - elapsed)))
+          }
+        }
+      },
+      () => {
+        // Permission denied / position unavailable — hand back whatever we
+        // collected (often null) and let the caller fall back.
+        finish(best)
+      },
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
+    )
+  })
+}
+
+/**
+ * SEQUENTIAL fallback hunt — for browsers where `watchPosition` errors out
+ * before delivering anything. Same "most accurate fix wins" rule as before.
+ */
+async function sequentialHunt(
+  windowMs: number,
+  accTarget: number,
+  timeoutMs: number,
+  maxAttempts: number
+): Promise<GeoFix | null> {
   const deadline = Date.now() + windowMs
   let best: GeoFix | null = null
 
@@ -505,6 +631,28 @@ export async function getBestPosition(opts?: BestPosOpts): Promise<GeoFix | null
     if (deadline - Date.now() < 1500) break
   }
   return best
+}
+
+/**
+ * BEST-FIX GPS hunt.
+ *
+ * Phones answer the first location request quickly — and that first fix is
+ * often Wi-Fi-based and wildly wrong (hundreds of metres, sometimes
+ * kilometres) while REPORTING a small accuracy. Instead of trusting it, the
+ * hunt runs a live `watchPosition` for the time budget and returns the MOST
+ * ACCURATE fix seen — real GPS converges within a few seconds and wins.
+ * Indoors it at least reports the true accuracy along with the fix, so the
+ * server and UI can explain what happened instead of blaming the student.
+ */
+export async function getBestPosition(opts?: BestPosOpts): Promise<GeoFix | null> {
+  const windowMs = opts?.windowMs ?? 9000
+  const accTarget = opts?.accTarget ?? 30
+  const timeoutMs = opts?.timeoutMs ?? 6000
+  const maxAttempts = opts?.maxAttempts ?? 3
+
+  const watched = await watchHunt(windowMs, accTarget, timeoutMs)
+  if (watched) return watched
+  return sequentialHunt(windowMs, accTarget, timeoutMs, maxAttempts)
 }
 
 /* --------------------------- WebAuthn fingerprint ------------------------ */

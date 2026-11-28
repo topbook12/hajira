@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { requireUser, serverError, unauthorized } from '@/lib/hajira'
+import { etagOf, notModified, notModifiedResponse, requireUser, serverError, unauthorized } from '@/lib/hajira'
 
 /** Active sessions relevant to the current user (teacher: own classes, student: enrolled classes) */
 async function GET_impl(req: NextRequest) {
@@ -19,7 +19,7 @@ async function GET_impl(req: NextRequest) {
       include: { class: { select: { name: true, code: true } } },
       orderBy: { startedAt: 'desc' },
     })
-    return NextResponse.json({
+    const payload = {
       sessions: sessions.map((s) => ({
         id: s.id,
         classId: s.classId,
@@ -32,7 +32,10 @@ async function GET_impl(req: NextRequest) {
         durationSec: s.durationSec,
         startedAt: s.startedAt,
       })),
-    })
+    }
+    const etag = etagOf(payload)
+    if (notModified(req, etag)) return notModifiedResponse(etag)
+    return NextResponse.json(payload, { headers: { ETag: etag } })
   }
 
   const sessions = await db.session.findMany({
@@ -54,7 +57,7 @@ async function GET_impl(req: NextRequest) {
       })
     : []
 
-  return NextResponse.json({
+  const payload = {
     sessions: sessions.map((s) => ({
       id: s.id,
       classId: s.classId,
@@ -69,7 +72,10 @@ async function GET_impl(req: NextRequest) {
       startedAt: s.startedAt,
     })),
     checkedSessionIds: mine.map((m) => m.sessionId),
-  })
+  }
+  const etag = etagOf(payload)
+  if (notModified(req, etag)) return notModifiedResponse(etag)
+  return NextResponse.json(payload, { headers: { ETag: etag } })
 }
 
 export async function GET(req: NextRequest) {

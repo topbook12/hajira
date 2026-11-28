@@ -2,11 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import {
   badRequest,
+  haversineM,
   randomSecret,
   requireUser,
   serverError,
   unauthorized,
 } from '@/lib/hajira'
+
+/** Beyond this drift (m) from the class's LAST GPS session, the fresh anchor
+ *  is almost certainly a wrong Wi-Fi/cell lock, not a room change. The
+ *  teacher gets one confirm — honest, not blocking. */
+const ANCHOR_DRIFT_SUSPICION_M = 500
 
 /** Teacher starts an attendance session (captures classroom location) */
 async function POST_impl(req: NextRequest) {
@@ -23,6 +29,12 @@ async function POST_impl(req: NextRequest) {
   let autoPresence = !!body?.autoPresence
   const lat = body?.lat == null ? null : Number(body.lat)
   const lng = body?.lng == null ? null : Number(body.lng)
+  // Accuracy (m) of the teacher's own fix — stored with the session so the
+  // fence can forgive the anchor's error too, not only the student's.
+  const accRaw = body?.anchorAcc == null ? null : Number(body.anchorAcc)
+  const anchorAcc = accRaw != null && Number.isFinite(accRaw) ? Math.max(0, accRaw) : null
+  // The teacher confirmed "start anyway" after a drift warning.
+  const force = body?.force === true
 
   const cls = await db.class.findUnique({ where: { id: classId || 'none' } })
   if (!cls) return badRequest('Class not found')
@@ -40,6 +52,43 @@ async function POST_impl(req: NextRequest) {
   if (requireGps && (lat == null || lng == null)) {
     requireGps = false
     warning = 'Location unavailable — session started without GPS verification'
+  }
+
+  // ANCHOR SANITY CHECK — the fence is centred on ONE fix from the teacher's
+  // phone. If that fix came from a stale Wi-Fi database (common indoors in
+  // BD), the fence sits kilometres from the real room and every honest
+  // student gets flagged. This class has met in the same room all semester:
+  // when the fresh anchor is far from the last known one, say so BEFORE the
+  // session poisons attendance — the teacher retries the GPS or confirms.
+  if (
+    requireGps &&
+    !force &&
+    lat != null &&
+    lng != null &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng)
+  ) {
+    const last = await db.session.findFirst({
+      where: { classId, lat: { not: null }, lng: { not: null }, anchorForced: false },
+      orderBy: { startedAt: 'desc' },
+      select: { lat: true, lng: true, startedAt: true },
+    })
+    if (last?.lat != null && last?.lng != null) {
+      const driftM = haversineM(last.lat, last.lng, lat, lng)
+      if (driftM > ANCHOR_DRIFT_SUSPICION_M) {
+        return NextResponse.json(
+          {
+            error:
+              `Your GPS lock looks wrong — it is ~${Math.round(driftM)} m from where this class last met. ` +
+              'Retry with a fresh GPS fix, or start anyway if you really moved.',
+            anchorSuspicious: true,
+            driftM: Math.round(driftM),
+            lastStartedAt: last.startedAt,
+          },
+          { status: 409 }
+        )
+      }
+    }
   }
 
   // AUTO PRESENCE — passive attendance. It is built on the GPS fence (the
@@ -62,6 +111,8 @@ async function POST_impl(req: NextRequest) {
       secret: randomSecret(),
       lat,
       lng,
+      anchorAcc,
+      anchorForced: requireGps && force,
       radiusM,
       requireGps,
       requireCode,
