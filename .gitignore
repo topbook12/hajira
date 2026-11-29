@@ -55,3 +55,6 @@ server.log
 # local sqlite data
 db/*.db
 upload/
+
+# session tooling artifacts (agent read/screen dumps) — never ship these
+tool-results/

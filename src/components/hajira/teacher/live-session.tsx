@@ -65,7 +65,7 @@ export default function TeacherLiveSession({
   const { remainingSec } = useCountdown(session?.endsAt ?? null)
   const ended = !session || session.status !== 'ACTIVE' || remainingSec <= 0
   /** local tick for the rotating code — no poll needed to watch it expire */
-  const { remainingSec: qrRemain } = useCountdown(qrEndsAt ? new Date(qrEndsAt) : null)
+  const { remainingSec: qrRemain } = useCountdown(qrEndsAt)
 
   const load = React.useCallback(async () => {
     try {

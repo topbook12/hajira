@@ -108,3 +108,69 @@ export async function GET(
     return serverError(e)
   }
 }
+
+/**
+ * DELETE — the teacher deletes their own class. Irreversible.
+ *
+ * Everything attendance-related is erased in ONE transaction in explicit
+ * child-first order (check-ins -> sessions -> memberships -> timetable slots
+ * -> class), so no orphan rows can linger in the archive. Students simply see
+ * the class disappear from their app; their accounts and other classes are
+ * untouched.
+ *
+ * A genuinely live session (inside its window) blocks deletion — students'
+ * beacons and check-ins would be talking to a room that is being demolished.
+ * The teacher ends the session first; an expired window no longer blocks.
+ */
+async function DELETE_impl(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  const user = await requireUser(req)
+  if (!user) return unauthorized()
+  if (user.role !== 'TEACHER') return forbidden('Teachers only')
+  const { id } = await ctx.params
+
+  const cls = await db.class.findUnique({ where: { id } })
+  if (!cls) return NextResponse.json({ error: 'Class not found' }, { status: 404 })
+  if (cls.teacherId !== user.id) return forbidden('You are not the teacher of this class')
+
+  const live = await db.session.findFirst({
+    where: { classId: id, status: 'ACTIVE', endsAt: { gt: new Date() } },
+    select: { id: true },
+  })
+  if (live) {
+    return NextResponse.json(
+      { error: 'A session is live right now — end it first, then delete the class' },
+      { status: 409 }
+    )
+  }
+
+  const [checkIns, sessions, memberships, slots] = await db.$transaction([
+    db.checkIn.deleteMany({ where: { session: { classId: id } } }),
+    db.session.deleteMany({ where: { classId: id } }),
+    db.membership.deleteMany({ where: { classId: id } }),
+    db.classSlot.deleteMany({ where: { classId: id } }),
+    db.class.delete({ where: { id } }),
+  ])
+
+  return NextResponse.json({
+    deleted: true,
+    checkIns: checkIns.count,
+    sessions: sessions.count,
+    memberships: memberships.count,
+    slots: slots.count,
+    message: `Class "${cls.name}" and all its attendance data were deleted`,
+  })
+}
+
+export async function DELETE(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  try {
+    return await DELETE_impl(req, ctx)
+  } catch (e) {
+    return serverError(e)
+  }
+}

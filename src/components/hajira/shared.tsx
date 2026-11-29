@@ -62,22 +62,34 @@ export function fmtDateTime(input: string | Date): string {
 
 /* --------------------------------- hooks --------------------------------- */
 
-/** Ticking countdown toward `endsAt`; re-renders once per second */
-export function useCountdown(endsAt: string | Date | null | undefined): {
+/** Ticking countdown toward `endsAt`; re-renders once per second.
+ *  Accepts ISO strings, Date objects or epoch-ms. The effect depends on the
+ *  folded epoch-ms (a PRIMITIVE), never on the argument's identity — a fresh
+ *  `new Date(x)` built in a render body must not re-arm the interval every
+ *  render and re-render forever ("Maximum update depth exceeded"). */
+export function useCountdown(
+  endsAt: string | Date | number | null | undefined
+): {
   remainingSec: number
   ended: boolean
 } {
   const [now, setNow] = React.useState<number>(() => Date.now())
 
+  const endsAtMs = React.useMemo(() => {
+    if (endsAt == null) return null
+    const t = new Date(endsAt).getTime()
+    return Number.isFinite(t) ? t : null
+  }, [endsAt])
+
   React.useEffect(() => {
-    if (!endsAt) return
+    if (endsAtMs == null) return
     setNow(Date.now())
     const iv = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(iv)
-  }, [endsAt])
+  }, [endsAtMs])
 
-  if (!endsAt) return { remainingSec: 0, ended: true }
-  const remainingSec = Math.max(0, Math.floor((new Date(endsAt).getTime() - now) / 1000))
+  if (endsAtMs == null) return { remainingSec: 0, ended: true }
+  const remainingSec = Math.max(0, Math.floor((endsAtMs - now) / 1000))
   return { remainingSec, ended: remainingSec <= 0 }
 }
 

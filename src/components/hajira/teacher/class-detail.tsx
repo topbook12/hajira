@@ -14,6 +14,7 @@ import {
   Radio,
   ScanLine,
   Search,
+  Trash2,
   UserMinus,
   UserPlus,
   Users,
@@ -95,6 +96,11 @@ export default function TeacherClassDetail({
   const [rosterSearch, setRosterSearch] = React.useState('')
   const [removing, setRemoving] = React.useState<{ id: string; name: string } | null>(null)
   const [removeBusy, setRemoveBusy] = React.useState(false)
+
+  // danger zone — delete the whole class (type-to-confirm)
+  const [deleteOpen, setDeleteOpen] = React.useState(false)
+  const [deleteConfirm, setDeleteConfirm] = React.useState('')
+  const [deleteBusy, setDeleteBusy] = React.useState(false)
 
   const load = React.useCallback(async () => {
     try {
@@ -245,6 +251,24 @@ export default function TeacherClassDetail({
       ok('Password reset', res.message)
     } catch (e) {
       err('Could not reset password', e instanceof Error ? e.message : undefined)
+    }
+  }
+
+  /** Delete the entire class — roster, sessions and every check-in, forever. */
+  const deleteClass = async () => {
+    if (!data) return
+    setDeleteBusy(true)
+    try {
+      const res = await api<{ deleted: boolean; checkIns: number; message: string }>(
+        `/api/classes/${classId}`,
+        { method: 'DELETE' }
+      )
+      ok('Class deleted', res.message)
+      setDeleteOpen(false)
+      onBack() // bumps the list reload key so the class vanishes immediately
+    } catch (e) {
+      err('Could not delete the class', e instanceof Error ? e.message : undefined)
+      setDeleteBusy(false)
     }
   }
 
@@ -678,6 +702,32 @@ export default function TeacherClassDetail({
         </Card>
       </div>
 
+      {/* Danger zone — the one destructive act a teacher can do here */}
+      <Card className="card-3d border-rust/40">
+        <CardContent className="flex flex-col gap-3 p-6">
+          <h3 className="flex items-center gap-2 font-semibold text-rust">
+            <Trash2 className="h-4 w-4" aria-hidden />
+            Danger zone
+          </h3>
+          <p className="text-sm leading-relaxed text-label">
+            Deleting this class removes its roster, every session and every check-in —
+            permanently. Students&apos; accounts and other classes are not touched. Download the
+            Excel archive first if you want a copy of the records.
+          </p>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setDeleteConfirm('')
+              setDeleteOpen(true)
+            }}
+            className="w-fit border-rust/50 font-semibold text-rust hover:bg-rust/10 hover:text-rust"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+            Delete this class
+          </Button>
+        </CardContent>
+      </Card>
+
       {/* Add students dialog */}
       <Dialog open={studentsOpen} onOpenChange={setStudentsOpen}>
         <DialogContent className="dialog-sheet sm:max-w-lg">
@@ -716,6 +766,51 @@ export default function TeacherClassDetail({
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Delete-class confirmation — typing the exact name is the brake */}
+      <AlertDialog
+        open={deleteOpen}
+        onOpenChange={(o) => {
+          if (!o && !deleteBusy) {
+            setDeleteOpen(false)
+            setDeleteConfirm('')
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {data.cls.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This erases {data.roster.length} student{data.roster.length === 1 ? '' : 's'}&apos;
+              membership, {data.totalSessions ?? data.sessions.length} session
+              {(data.totalSessions ?? data.sessions.length) === 1 ? '' : 's'} and every attendance
+              record in this class. Nobody can undo this. Type the class name to confirm.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <Input
+            value={deleteConfirm}
+            onChange={(e) => setDeleteConfirm(e.target.value)}
+            placeholder={data.cls.name}
+            aria-label="Type the class name to confirm deletion"
+            autoComplete="off"
+            disabled={deleteBusy}
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault()
+                deleteClass()
+              }}
+              disabled={deleteBusy || deleteConfirm.trim() !== data.cls.name}
+              className="bg-rust text-cream hover:bg-rust/90"
+            >
+              {deleteBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+              Delete forever
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Remove-student confirmation */}
       <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>

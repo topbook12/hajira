@@ -603,13 +603,24 @@ export default function CheckinDialog({
 
               <Button
                 onClick={() => submit()}
-                disabled={submitting}
+                /* GPS-required check-ins must WAIT for the fix: submitting
+                   before the hunt resolves would send lat/lng = null and get
+                   the student flagged "GPS unavailable" even though they are
+                   sitting in the room — the false-flag bug in audit form. If
+                   the hunt genuinely fails, the button re-enables and the
+                   check-in lands honestly as FLAGGED. */
+                disabled={submitting || (locRequired && locStatus === 'locating')}
                 className="btn-3d btn-gold h-12 w-full text-base font-bold"
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
                     Sending…
+                  </>
+                ) : locRequired && locStatus === 'locating' ? (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+                    Finding your location…
                   </>
                 ) : bioRequired && bio !== 'ok' ? (
                   'Confirm without fingerprint (flagged)'
